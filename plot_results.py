@@ -19,6 +19,7 @@ the xy and xz planes), <system>_<code>_<name>.png:
 
     neutron_flux_total_<view>         neutron flux
     neutron_flux_<group>_<view>       neutron flux in each energy group (NEUTRON_GROUPS)
+    neutron_flux_above100keV_<view>   neutron flux above 0.1 MeV
     neutron_flux_si_eq_<view>         1-MeV(Si) equivalent neutron flux
     photon_flux_<view>                photon flux
     kerma_neutron_<view>              neutron kerma in silicon
@@ -26,6 +27,7 @@ the xy and xz planes), <system>_<code>_<name>.png:
     kerma_total_<view>                total (neutron + photon) kerma in silicon
     neutron_hardness_<view>           1-MeV(Si) equivalent over total neutron flux
     neutron_fraction_high_<view>      neutron flux above 10 MeV over total neutron flux
+    neutron_fraction_above100keV_<view>  neutron flux above 0.1 MeV over total neutron flux
 
 With --docs, each system's documentation figures (doc_figures) are also copied to docs/figures/.
 Tables of the peak neutron flux by energy group, and of the responses in silicon at the peak, are
@@ -103,7 +105,12 @@ NEUTRON_GROUPS = [
     ("fast", "from 0.1 to 10 MeV"),
     ("high", "above 10 MeV"),
 ]
-GROUP = {name: g for g, (name, _) in enumerate(NEUTRON_GROUPS)}
+GROUP = {name: [g] for g, (name, _) in enumerate(NEUTRON_GROUPS)}
+# Groups summed into one map: name (in the file names), title, and the groups summed. Above
+# 0.1 MeV suits sources that make few neutrons above 10 MeV, such as proton-beryllium sources
+SUMMED_GROUPS = [("above100keV", "above 0.1 MeV", ["fast", "high"])]
+GROUP.update({name: [GROUP[g][0] for g in groups] for name, _, groups in SUMMED_GROUPS})
+GROUP_TITLE = dict(NEUTRON_GROUPS) | {name: title for name, title, _ in SUMMED_GROUPS}
 
 # Map figures: (quantity, energy group (None for all energies)), for each view. Quantities: those
 # tallied (QUANTITIES) and those derived from them (DERIVED). Fluxes and doses are on log scales
@@ -115,6 +122,7 @@ MAPS = [
     ("neutron", "epithermal"),
     ("neutron", "fast"),
     ("neutron", "high"),
+    ("neutron", "above100keV"),
     ("si", None),
     ("photon", None),
     ("nkerma", None),
@@ -122,6 +130,7 @@ MAPS = [
     ("kerma", None),
     ("hardness", None),
     ("high_fraction", None),
+    ("above100keV_fraction", None),
 ]
 # Maps that share one color scale in each view (the view's floor and the largest value of them
 # all): the fluxes, and the doses (kerma); the ratios keep their own fixed scales
@@ -133,11 +142,15 @@ SCALE_GROUP = {
     "pkerma": "dose",
     "kerma": "dose",
 }
-RATIO_SCALES = {"hardness": (0, 2), "high_fraction": (0, 1)}
-# Derived quantities: the total kerma (neutron + photon), and the hardness factor and the fraction
-# above 10 MeV of the neutron flux. The ratios are left blank where the neutron flux is below the
-# floor of the view's flux map, where they are mostly noise
-DERIVED = ["kerma", "hardness", "high_fraction"]
+RATIO_SCALES = {"hardness": (0, 2), "high_fraction": (0, 1), "above100keV_fraction": (0, 1)}
+# Colorbar tick (and contour) spacing of the ratio maps that do not use matplotlib's default
+RATIO_TICKS = {"high_fraction": 0.1, "above100keV_fraction": 0.1}
+# Derived quantities: the total kerma (neutron + photon), and the hardness factor and the fractions
+# above 10 MeV and above 0.1 MeV of the neutron flux. The ratios are left blank where the neutron
+# flux is below the floor of the view's flux map, where they are mostly noise
+DERIVED = ["kerma", "hardness", "high_fraction", "above100keV_fraction"]
+# The energy group over the total neutron flux in each fraction map
+FRACTION_GROUP = {"high_fraction": "high", "above100keV_fraction": "above100keV"}
 # Each quantity's title, colorbar label, and file name (with the energy group and view added)
 LABELS = {
     "neutron": ("Neutron flux", "n/cm$^2$-s", "neutron_flux"),
@@ -151,6 +164,8 @@ LABELS = {
                  "1-MeV(Si) equivalent / total", "neutron_hardness"),
     "high_fraction": ("Fraction of the neutron flux above 10 MeV", "fraction above 10 MeV",
                       "neutron_fraction_high"),
+    "above100keV_fraction": ("Fraction of the neutron flux above 0.1 MeV",
+                             "fraction above 0.1 MeV", "neutron_fraction_above100keV"),
 }  # fmt: skip
 OUTLINE_STYLE = {"color": "dimgray", "linestyle": (0, (4, 2)), "linewidth": 1.2}
 
@@ -514,7 +529,7 @@ def in_plane(edges, flux, plane, group):
     """Reduce a mesh tally one bin thick across the plane (flux[x, y, z, energy group]) to the
     panel's extent and its flux in one energy group (the sum of them all for None), with rows along
     the plane's vertical axis."""
-    flux = flux.sum(axis=3) if group is None else flux[:, :, :, GROUP[group]]
+    flux = flux.sum(axis=3) if group is None else flux[:, :, :, GROUP[group]].sum(axis=3)
     h, v = "xyz".index(plane[0]), "xyz".index(plane[1])
     flux = np.take(flux, 0, axis=3 - h - v)
     return [edges[h][0], edges[h][-1], edges[v][0], edges[v][-1]], flux.T
@@ -554,8 +569,8 @@ def plot_flux(system, results):
         if quantity == "kerma":
             extent, neutron = panel(r, "nkerma", None, plane, view)
             return extent, neutron + panel(r, "pkerma", None, plane, view)[1]
-        if quantity in ["hardness", "high_fraction"]:
-            top = ("si", None) if quantity == "hardness" else ("neutron", "high")
+        if quantity == "hardness" or quantity in FRACTION_GROUP:
+            top = ("si", None) if quantity == "hardness" else ("neutron", FRACTION_GROUP[quantity])
             extent, values = panel(r, *top, plane, view)
             total = panel(r, "neutron", None, plane, view)[1]
             keep = total >= system.ratio_floor[view]
@@ -585,7 +600,7 @@ def plot_flux(system, results):
             across[plane] = np.mean(edges[3 - "xyz".index(plane[0]) - "xyz".index(plane[1])][:2])
         title, units, stem = LABELS[quantity]
         if group is not None:
-            title += " " + dict(NEUTRON_GROUPS)[group]
+            title += " " + GROUP_TITLE[group]
         title += f" ({system.view_titles[view]})"
         # The neutron flux in total is named like its energy groups
         if group is not None:
@@ -629,6 +644,9 @@ def plot_flux(system, results):
                 ax.xaxis.set_major_locator(MultipleLocator(system.tick[view]))
                 ax.yaxis.set_major_locator(MultipleLocator(system.tick[view]))
             cbar = fig.colorbar(im, ax=axs, label=units, shrink=0.8, pad=0.01)
+            if quantity in RATIO_TICKS:
+                step = RATIO_TICKS[quantity]
+                cbar.set_ticks(np.arange(norm.vmin, norm.vmax + step / 2, step))
 
             # Contour lines at the view's steps in each decade (not including the ends of the
             # scale), one color per level, the same in every panel, drawn on the colorbar too, and
@@ -714,7 +732,7 @@ def silicon_values(system, r):
         groups, errors = r.peak("neutron", region)
         v = {q: tuple(x[-1] for x in r.peak(q, region)) for q in ["si", "nkerma", "pkerma"]}
         v["total"] = (groups[-1], errors[-1])
-        v["high"] = (groups[GROUP["high"]], errors[GROUP["high"]])
+        v["high"] = (groups[GROUP["high"][0]], errors[GROUP["high"][0]])
         for row in ["total", "high", "si", "nkerma", "pkerma"]:
             out[row, region] = v[row]
         out["kerma", region] = (v["nkerma"][0] + v["pkerma"][0], None)
